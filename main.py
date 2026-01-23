@@ -152,7 +152,7 @@ async def start_research(request: ResearchRequest, background_tasks: BackgroundT
             "writer_provider": "openai",
             "writer_model": writer_model,
             "report_structure": DEFAULT_REPORT_STRUCTURE,
-            "max_search_depth": 2,
+            "max_search_depth": 1,  # No iterations - single pass only
             "number_of_queries": 3,
             "user_instructions": user_instructions
         }
@@ -207,6 +207,7 @@ async def run_research(research_id: str, topic: str, thread_config: Dict, manual
         node_count = 0
         
         log_print("📊 Starting graph execution...\n")
+        graph_start_time = time.time()
         sys.stdout.flush()
         
         log_print(f"🔄 Invoking graph with topic: {topic}")
@@ -305,10 +306,14 @@ async def run_research(research_id: str, topic: str, thread_config: Dict, manual
                     pages = max(1, word_count // 400)
                     sources = set(re.findall(r'https?://\S+', str(final_report)))
                     
+                    total_time = time.time() - graph_start_time
+                    minutes = int(total_time // 60)
+                    seconds = int(total_time % 60)
                     log_print(f"\n✅ RESEARCH COMPLETE!")
                     log_print(f"   • Word count: {word_count:,}")
                     log_print(f"   • Estimated pages: {pages}")
                     log_print(f"   • Sources found: {len(sources)}")
+                    log_print(f"   • Total time: {minutes}m {seconds}s ({total_time:.2f}s)")
                     log_print("="*80 + "\n")
                     sys.stdout.flush()
                     

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Test Button</title>
+</head>
+<body>
+    <h1>Test API Call</h1>
+    <input type="text" id="drug" placeholder="Enter drug name" value="Olaparib">
+    <button onclick="testAPI()">Test API Call</button>
+    <div id="result"></div>
+
+    <script>
+        function testAPI() {
+            const drug = document.getElementById('drug').value;
+            console.log('Testing API with:', drug);
+            
+            fetch('/api/start_research', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ topic: drug })
+            })
+            .then(res => res.json())
+            .then(data => {
+                console.log('API Response:', data);
+                document.getElementById('result').innerHTML = 
+                    '<pre>' + JSON.stringify(data, null, 2) + '</pre>';
+            })
+            .catch(err => {
+                console.error('Error:', err);
+                document.getElementById('result').innerHTML = 'Error: ' + err.message;
+            });
+        }
+    </script>
+</body>
+</html>
+

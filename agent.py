@@ -23,41 +23,14 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.constants import Send
 from langgraph.graph import START, END, StateGraph
 from langgraph.checkpoint.memory import MemorySaver
-from sentence_transformers import SentenceTransformer
 from tavily import AsyncTavilyClient
-from bs4 import BeautifulSoup
-import requests
-try:
-    import fitz  # PyMuPDF
-    PYMUPDF_AVAILABLE = True
-except ImportError:
-    PYMUPDF_AVAILABLE = False
-from nltk.tokenize import sent_tokenize
-import nltk
 
-try:
-    import faiss
-    import numpy as np
-    FAISS_AVAILABLE = True
-except ImportError:
-    FAISS_AVAILABLE = False
-
-# Ensure NLTK punkt data is available
-try:
-    nltk.data.find('tokenizers/punkt')
-except LookupError:
-    nltk.download('punkt', quiet=True)
-# Global embedding model for similarity search
-_embedding_model = None
-
-def get_embedding_model():
-    """Get the global embedding model, initializing it if necessary."""
-    global _embedding_model
-    if _embedding_model is None:
-        log_print("   🤖 Initializing embedding model...")
-        # Force CPU to avoid 'meta tensor' issues on some systems
-        _embedding_model = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
-    return _embedding_model
+# Removed unused imports for web scraping:
+# - BeautifulSoup, requests (no longer scraping URLs)
+# - PyMuPDF/fitz (no longer extracting PDFs)
+# - sentence-transformers, faiss, numpy (no longer doing similarity search)
+# - nltk (no longer chunking text)
+# These were causing failures and are not needed since Tavily provides raw_content
 
 # ============ STATE MODELS ============
 
@@ -191,58 +164,17 @@ class Configuration:
 
 # ============ UTILITY FUNCTIONS ============
 
-def extract_text_from_pdf(url: str) -> str:
-    """Extract text from PDF URL."""
-    if not PYMUPDF_AVAILABLE:
-        raise ImportError("PyMuPDF not available. Install with: pip install pymupdf")
-    try:
-        response = requests.get(url, timeout=10)
-        response.raise_for_status()
-        with open("./temp.pdf", "wb") as f:
-            f.write(response.content)
-        doc = fitz.open("./temp.pdf")
-        text = " ".join([page.get_text() for page in doc])
-        doc.close()
-        return text
-    except Exception as e:
-        log_print(f"Error extracting PDF from {url}: {e}")
-        return ""
+# URL extraction and FAISS functions removed - using Tavily's raw_content directly instead
+# This eliminates web scraping failures, reduces token usage, and improves reliability
+# Tavily already provides scraped content in raw_content field, so no need to scrape again
 
-def extract_text_from_html(url: str) -> str:
-    """Extract text from HTML URL."""
-    try:
-        headers = {"User-Agent": "Mozilla/5.0"}
-        response = requests.get(url, headers=headers, timeout=10)
-        response.raise_for_status()
-        soup = BeautifulSoup(response.content, "html.parser")
-        paragraphs = soup.find_all("p")
-        return " ".join([p.get_text() for p in paragraphs])
-    except Exception as e:
-        log_print(f"Error extracting HTML from {url}: {e}")
-        return ""
-
-def chunk_text(text: str, chunk_size: int = 10) -> List[str]:
-    """Chunk text into sentences."""
-    sentences = sent_tokenize(text)
-    return [" ".join(sentences[i:i + chunk_size]) for i in range(0, len(sentences), chunk_size)]
-
-def build_faiss_index(embeddings: np.ndarray):
-    """Build FAISS index from embeddings."""
-    if not FAISS_AVAILABLE:
-        return None
-    embeddings = embeddings / np.linalg.norm(embeddings, axis=1, keepdims=True)
-    index = faiss.IndexFlatIP(embeddings.shape[1])
-    index.add(embeddings)
-    return index
-
-def search_faiss(query: str, model: SentenceTransformer, index, chunks: List[str], top_n: int = 3):
-    """Search FAISS index."""
-    if not FAISS_AVAILABLE or index is None:
-        return []
-    query_embedding = model.encode([query], convert_to_numpy=True)
-    query_embedding = query_embedding / np.linalg.norm(query_embedding, axis=1, keepdims=True)
-    scores, indices = index.search(query_embedding, top_n)
-    return [(int(idx), chunks[idx], float(scores[0][i])) for i, idx in enumerate(indices[0])]
+# Removed chunk_text, build_faiss_index, and search_faiss functions
+# These are no longer needed since we use Tavily's raw_content directly
+# This eliminates the need for:
+# - Text chunking (nltk)
+# - Embedding generation (sentence-transformers)
+# - Vector search (faiss)
+# All of which were causing failures and token bloat
 
 async def tavily_search_async(search_queries: List[str]):
     """Perform concurrent web searches using Tavily API."""
@@ -254,7 +186,7 @@ async def tavily_search_async(search_queries: List[str]):
     return await asyncio.gather(*search_tasks)
 
 def format_search_results(search_docs: List[Dict]) -> tuple[str, List[str]]:
-    """Format Tavily search results into context string."""
+    """Format Tavily search results into context string with optimized token usage."""
     formatted_text = ""
     url_list = []
     
@@ -276,10 +208,14 @@ def format_search_results(search_docs: List[Dict]) -> tuple[str, List[str]]:
             if url:
                 url_list.append(url)
             
-            # Truncate raw_content to prevent massive context inflation
+            # Use raw_content if available (Tavily's scraped content), otherwise use content
+            # Limit to 8000 chars per result to optimize token usage (approx 2000 tokens)
             final_content = raw_content if raw_content else content
-            if len(final_content) > 10000:
-                final_content = final_content[:10000] + "... [Truncated]"
+            if len(final_content) > 8000:
+                # Truncate intelligently - keep first 6000 and last 2000
+                final_content = final_content[:6000] + "\n\n... [Content truncated for token optimization] ...\n\n" + final_content[-2000:]
+            elif not final_content:
+                final_content = f"Content from {url} (content not available)"
                 
             formatted_text += f"Title: {title}\n"
             formatted_text += f"URL: {url}\n"
@@ -320,15 +256,16 @@ def ensure_sections_list(sections) -> List[Section]:
     """Ensure all items in sections list are proper Section objects."""
     return [ensure_section(s) for s in sections]
 
-def trim_context(context: str, max_chars: int = 400000) -> str:
-    """Trim context to a safe character limit (approx 100k-120k tokens)."""
+def trim_context(context: str, max_chars: int = 200000) -> str:
+    """Trim context to a safe character limit (approx 50k-60k tokens for better performance)."""
     if len(context) <= max_chars:
         return context
     
     log_print(f"   ⚠️ Truncating context from {len(context)} to {max_chars} characters")
-    # Try to keep the first part and the last part, or just the first part
-    half = max_chars // 2
-    return context[:half] + "\n\n... [TRUNCATED DUE TO LENGTH] ...\n\n" + context[-half:]
+    # Keep first 60% and last 40% to preserve important information
+    first_part = int(max_chars * 0.6)
+    last_part = max_chars - first_part
+    return context[:first_part] + "\n\n... [TRUNCATED DUE TO LENGTH - TOKEN OPTIMIZATION] ...\n\n" + context[-last_part:]
 
 def format_sections(sections: List[Section]) -> str:
     """Format sections into a string."""
@@ -474,19 +411,8 @@ Call the Queries tool
 </Format>
 """
 
-CONTEXT_FETCH = """You are a researcher researching on the topic: {topic}. You are currently writing a section of the report named: {section}.
-You are given this link: {link}.
-Try to read this and fetch most relevant paragraphs of this paper for the given section of the given topic.
-If you can't read this link, try to read as much as possible and write a contextual information for the same.
-
-<Instructions>:
-1. Max word limit: 300 words strictly.
-2. Be precise and fetch information only 100% match is found.
-3. If exploring any links other than the given link, return links as sources.
-4. Strictly refrain from exploring other links if the given link article is fully accessible.
-5. All links must be returned in https format.
-</Instructions>
-"""
+# CONTEXT_FETCH prompt removed - no longer needed since we use Tavily's raw_content directly
+# This eliminates the need for LLM-based URL content fetching which was causing failures
 
 SECTION_WRITER_INSTRUCTIONS = """Write one section of a drug effect research report for precision oncology.
 
@@ -665,6 +591,8 @@ For all other sections:
 
 async def generate_report_plan(state: ReportState, config: RunnableConfig):
     """Generate the initial report plan with sections."""
+    import time
+    start_time = time.time()
     topic = state["topic"]
     feedback = state.get("feedback_on_report_plan") or state.get("manual_feedback")
     
@@ -675,6 +603,7 @@ async def generate_report_plan(state: ReportState, config: RunnableConfig):
     cfg = Configuration(config)
     
     # Generate queries for planning
+    query_gen_start = time.time()
     writer_model = init_chat_model(model=cfg.writer_model, model_provider=cfg.writer_provider)
     structured_llm = writer_model.with_structured_output(Queries)
     
@@ -682,6 +611,8 @@ async def generate_report_plan(state: ReportState, config: RunnableConfig):
         SystemMessage(content='You are an assistant research report writer.'),
         HumanMessage(content=f"Write a report on {topic}")
     ])
+    query_gen_time = time.time() - query_gen_start
+    log_print(f"   ⏱️  Query generation took {query_gen_time:.2f}s")
     
     system_instructions_query = REPORT_PLANNER_QUERY_WRITER_INSTRUCTIONS.format(
         topic=topic,
@@ -714,12 +645,15 @@ async def generate_report_plan(state: ReportState, config: RunnableConfig):
         log_print(f"      {i}. {q[:80]}...")
     sys.stdout.flush()
     
+    search_start = time.time()
     search_docs = await tavily_search_async(query_list)
+    search_time = time.time() - search_start
     source_str, url_list = format_search_results(search_docs)
-    log_print(f"   ✓ Found {len(url_list)} sources")
+    log_print(f"   ✓ Found {len(url_list)} sources (search took {search_time:.2f}s)")
     sys.stdout.flush()
     
     # Generate sections
+    section_gen_start = time.time()
     system_instructions_sections = REPORT_PLANNER_INSTRUCTIONS.format(
         topic=topic,
         report_organization=cfg.report_structure,
@@ -749,6 +683,8 @@ async def generate_report_plan(state: ReportState, config: RunnableConfig):
         SystemMessage(content=system_instructions_sections),
         HumanMessage(content="Generate the sections of the report.")
     ])
+    section_gen_time = time.time() - section_gen_start
+    log_print(f"   ⏱️  Section generation took {section_gen_time:.2f}s")
     
     # Handle both dict and Pydantic Sections object (from state serialization or API response)
     if isinstance(report_sections, dict):
@@ -773,6 +709,10 @@ async def generate_report_plan(state: ReportState, config: RunnableConfig):
             section.research = False
         else:
             section.research = True
+    
+    total_time = time.time() - start_time
+    log_print(f"   ⏱️  Total report plan generation: {total_time:.2f}s")
+    sys.stdout.flush()
     
     return {"sections": sections}
 
@@ -803,6 +743,8 @@ def human_feedback_router(state: ReportState):
 
 def generate_queries(state: SectionState, config: RunnableConfig):
     """Generate search queries for researching a specific section."""
+    import time
+    query_start = time.time()
     topic = state["topic"]
     section = state["section"]
     section_name = get_section_attr(section, 'name', 'Unknown')
@@ -824,6 +766,9 @@ def generate_queries(state: SectionState, config: RunnableConfig):
         SystemMessage(content=system_instructions),
         HumanMessage(content="Generate search queries on the provided topic.")
     ])
+    query_time = time.time() - query_start
+    log_print(f"      ⏱️  Query generation took {query_time:.2f}s")
+    sys.stdout.flush()
     
     # Handle both Queries object and dict (from state serialization)
     if isinstance(queries, dict):
@@ -835,6 +780,8 @@ def generate_queries(state: SectionState, config: RunnableConfig):
 
 async def search_web(state: SectionState, config: RunnableConfig):
     """Execute web searches for the section queries."""
+    import time
+    search_start = time.time()
     search_queries = state["search_queries"]
     
     # Handle both SearchQuery objects and dicts (from state serialization)
@@ -848,8 +795,9 @@ async def search_web(state: SectionState, config: RunnableConfig):
     log_print(f"      → Searching web with {len(query_list)} queries...")
     sys.stdout.flush()
     search_docs = await tavily_search_async(query_list)
+    search_time = time.time() - search_start
     source_str, url_list = format_search_results(search_docs)
-    log_print(f"      ✓ Retrieved {len(url_list)} sources")
+    log_print(f"      ✓ Retrieved {len(url_list)} sources (took {search_time:.2f}s)")
     sys.stdout.flush()
     
     return {
@@ -859,7 +807,9 @@ async def search_web(state: SectionState, config: RunnableConfig):
     }
 
 def write_section(state: SectionState, config: RunnableConfig):
-    """Write a section of the report and evaluate if more research is needed."""
+    """Write a section of the report using Tavily content directly (no web scraping)."""
+    import time
+    section_start = time.time()
     topic = state["topic"]
     section = state["section"]
     
@@ -871,44 +821,22 @@ def write_section(state: SectionState, config: RunnableConfig):
     source_str = state["source_str"]
     url_list = state['url_list']
     
-    log_print(f"      ✍️  Writing section: {section_name} (iteration {state.get('search_iterations', 0) + 1})")
+    log_print(f"      ✍️  Writing section: {section_name}")
     sys.stdout.flush()
     
     cfg = Configuration(config)
     writer_model = init_chat_model(model=cfg.writer_model, model_provider=cfg.writer_provider)
     
-    # Build context with FAISS similarity search
+    # Build context directly from Tavily search results (no web scraping needed)
+    # Tavily already provides raw_content which is the scraped content
     context = ""
     if source_str:
         context += source_str + "\n\n"
         context += "="*80 + "\n"
-        context += "EXTRACTED RELEVANT CONTENT FROM SOURCES:\n"
+        context += "SOURCE MATERIAL FROM TAVILY SEARCH:\n"
         context += "="*80 + "\n\n"
     
-    model = get_embedding_model()
-    
-    for url in url_list:
-        try:
-            try:
-                text = extract_text_from_pdf(url)
-            except:
-                text = extract_text_from_html(url)
-            
-            if text:
-                chunks = chunk_text(text, chunk_size=10)
-                embeddings = model.encode(chunks, convert_to_numpy=True)
-                index = build_faiss_index(embeddings)
-                
-                if index:
-                    results = search_faiss(section_name + ':' + section_description, model, index, chunks, top_n=5)
-                    for idx, chunk, score in results:
-                        context += f"Content from {url}:\n{chunk}\n\n"
-        except Exception as e:
-            log_print(f"Error processing URL {url}: {e}")
-            context_fetch_formatted = CONTEXT_FETCH.format(topic=topic, section=section_name, link=url)
-            context_url = writer_model.invoke([HumanMessage(content=context_fetch_formatted)])
-            context += f"Content from {url}:\n{context_url.content}\n\n"
-    
+    # Add URL list for citations
     if url_list:
         context += "\n" + "="*80 + "\n"
         context += "AVAILABLE SOURCE URLs (use these for citations):\n"
@@ -917,6 +845,7 @@ def write_section(state: SectionState, config: RunnableConfig):
         context += "="*80 + "\n"
     
     # Write section
+    write_start = time.time()
     trimmed_context = trim_context(context)
     section_writer_inputs_formatted = SECTION_WRITER_INPUTS_TEMPLATE.format(
         topic=topic,
@@ -934,12 +863,16 @@ def write_section(state: SectionState, config: RunnableConfig):
         SystemMessage(content=section_writer_instructions_formatted),
         HumanMessage(content=section_writer_inputs_formatted)
     ])
+    write_time = time.time() - write_start
+    log_print(f"      ⏱️  Section writing took {write_time:.2f}s")
+    sys.stdout.flush()
     
     # Update section content (handle both dict and Pydantic object)
     new_content = section_response.content
     set_section_attr(section, 'content', new_content)
     
     # Grade section
+    grade_start = time.time()
     section_grader_message = ("Grade the report and consider follow-up questions for missing information. "
                               "If the grade is 'pass', return empty strings for all follow-up queries. "
                               "If the grade is 'fail', provide specific search queries to gather missing information.")
@@ -976,6 +909,9 @@ def write_section(state: SectionState, config: RunnableConfig):
         SystemMessage(content=section_grader_instructions_formatted),
         HumanMessage(content=section_grader_message)
     ])
+    grade_time = time.time() - grade_start
+    log_print(f"      ⏱️  Section grading took {grade_time:.2f}s")
+    sys.stdout.flush()
     
     # Handle both Feedback object and dict (from state serialization)
     if isinstance(feedback, dict):
@@ -986,32 +922,29 @@ def write_section(state: SectionState, config: RunnableConfig):
         follow_up_queries = feedback.follow_up_queries
     
     # Store feedback for routing decision - ensure section is a proper Section object for completed sections
+    # REMOVED ITERATIONS: Always complete after first attempt (no retries)
+    total_section_time = time.time() - section_start
     updates = {}
-    if grade == "pass" or state["search_iterations"] >= cfg.max_search_depth:
-        log_print(f"      ✅ Section '{section_name}' completed (Grade: {grade}, Iterations: {state['search_iterations']})")
-        sys.stdout.flush()
-        # Ensure we return a proper Section object
-        completed_section = ensure_section(section)
-        completed_section.content = new_content
-        updates["completed_sections"] = [completed_section]
-        updates["_section_complete"] = True
-    else:
-        log_print(f"      🔄 Section '{section_name}' needs more research (Grade: {grade}, {len(follow_up_queries)} follow-up queries)")
-        sys.stdout.flush()
-        updates["search_queries"] = follow_up_queries
-        updates["section"] = section
-        updates["_section_complete"] = False
+    # Always mark as complete - no iterations/retries
+    log_print(f"      ✅ Section '{section_name}' completed (Grade: {grade}, Total time: {total_section_time:.2f}s)")
+    sys.stdout.flush()
+    # Ensure we return a proper Section object
+    completed_section = ensure_section(section)
+    completed_section.content = new_content
+    updates["completed_sections"] = [completed_section]
+    updates["_section_complete"] = True
     
     return updates
 
 def write_section_router(state: SectionState):
-    """Route based on section completion status."""
-    if state.get("_section_complete", False):
-        return END
-    return "search_web"
+    """Route based on section completion status - always end (no iterations)."""
+    # Always end - no retries/iterations
+    return END
 
 def write_final_sections(state: SectionState, config: RunnableConfig):
     """Write sections that don't require research."""
+    import time
+    final_section_start = time.time()
     cfg = Configuration(config)
     topic = state["topic"]
     section = state["section"]
@@ -1056,6 +989,9 @@ def write_final_sections(state: SectionState, config: RunnableConfig):
         SystemMessage(content=system_instructions),
         HumanMessage(content="Generate a report section based on the provided sources.")
     ])
+    final_section_time = time.time() - final_section_start
+    log_print(f"      ⏱️  Final section '{section_name}' writing took {final_section_time:.2f}s")
+    sys.stdout.flush()
     
     # Ensure we return a proper Section object
     completed_section = ensure_section(section)

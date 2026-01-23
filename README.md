@@ -13,21 +13,31 @@ A streamlined FastAPI application for automated drug effect research reports in 
 
 ## Installation
 
-1. **Clone the repository**
+### Prerequisites
+
+- **Python 3.13** (required)
+- **uv** package manager ([Install uv](https://github.com/astral-sh/uv))
+
+### Quick Setup
+
+1. **Install uv** (if not already installed)
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   # Or on Windows: powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+
+2. **Navigate to project directory**
    ```bash
    cd pod_neuro_deep_search
    ```
 
-2. **Create virtual environment**
+3. **Create virtual environment and install dependencies**
    ```bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
+   uv sync
+   source .venv/bin/activate  # On Windows: .venv\Scripts\activate
    ```
 
-3. **Install dependencies**
-   ```bash
-   pip install -r requirements.txt
-   ```
+**For detailed setup instructions, see [SETUP.md](SETUP.md)**
 
 4. **Set up environment variables**
    Create a `.env` file in the root directory:
@@ -122,17 +132,22 @@ pod_neuro_deep_search/
 ├── agent.py             # Agent logic (graph, prompts, utils)
 ├── templates/
 │   └── index.html       # Web UI
-├── requirements.txt     # Python dependencies
+├── pyproject.toml       # Project configuration and dependencies (uv)
+├── .python-version      # Python version specification (3.13)
+├── SETUP.md            # Detailed setup guide
 ├── README.md           # This file
 └── .env                # Environment variables (create this)
 ```
 
+**Note:** This project uses `uv` and `pyproject.toml` instead of `pip` and `requirements.txt`.
+
 ## Notes
 
 - Reports are automatically cleaned up after 1 hour
-- PDF generation requires WeasyPrint (included in requirements)
 - The application uses in-memory storage (no database required)
 - For production, consider adding proper database and caching
+- **Python 3.13** is required (specified in `pyproject.toml`)
+- Uses **uv** for fast dependency management
 
 ## License
 
